@@ -3,57 +3,34 @@ import pandas as pd
 import zipfile
 from io import BytesIO
 from pathlib import Path
+import re
 
 HISTORY_DIR = Path("history_data")
 HISTORY_DIR.mkdir(exist_ok=True)
 
-ENCODINGS = ["cp932", "utf-8-sig", "utf-8"]
+HISTORY_FILE = HISTORY_DIR / "horse_history.csv"
 
 def read_csv(raw):
-    for enc in ENCODINGS:
+    for enc in ["cp932", "utf-8-sig", "utf-8"]:
         try:
             return pd.read_csv(
                 BytesIO(raw),
                 encoding=enc,
-                low_memory=False
+                low_memory=False,
+                dtype=str
             )
         except Exception:
-            continue
-    raise ValueError("CSVの文字コードを判定できません")
+            pass
+    raise ValueError("CSVを読み込めません")
 
-def classify(df):
-    cols = set(map(str, df.columns))
-
-    if {"馬番", "馬名", "競馬場", "競走年月日", "レース番号"}.issubset(cols):
-        return "horses"
-
-    if {"競馬場", "競走年月日", "レース番号", "着順"}.issubset(cols):
-        return "results"
-
-    if {"単勝組番", "単勝払戻金（円）"}.issubset(cols):
-        return "payouts"
-
-    return None
-
-def make_race_id(df):
-    d = df.copy()
-
-    for col in ["競馬場", "競走年月日", "レース番号"]:
-        d[col] = (
-            d[col].astype("string")
-            .str.replace(r"\.0$", "", regex=True)
-            .str.strip()
-        )
-
-    d["レースID"] = (
-        d["競馬場"] + "_" +
-        d["競走年月日"] + "_" +
-        d["レース番号"]
-    )
-    return d
+def normalize_date(value):
+    if pd.isna(value):
+        return ""
+    digits = re.sub(r"\D", "", str(value))
+    return digits[:8] if len(digits) >= 8 else ""
 
 def import_zip(uploaded_file):
-    imported = []
+    imported_rows = 0
 
     with zipfile.ZipFile(uploaded_file) as z:
         for name in z.namelist():
@@ -63,121 +40,117 @@ def import_zip(uploaded_file):
                 continue
 
             df = read_csv(z.read(name))
-            kind = classify(df)
 
-            if kind is None:
+            required = {
+                "競馬場", "競走年月日",
+                "レース番号", "馬番", "馬名"
+            }
+
+            if not required.issubset(df.columns):
                 continue
 
-            df = make_race_id(df)
+            df["競走年月日"] = (
+                df["競走年月日"].apply(normalize_date)
+            )
 
-            path = HISTORY_DIR / f"{kind}.csv"
-
-            if path.exists():
-                old = pd.read_csv(path, dtype=str)
-                df = pd.concat([old, df], ignore_index=True)
-
-            if kind == "horses":
-                keys = ["レースID", "馬番"]
-            elif kind == "results":
-                keys = ["レースID", "馬番"]
-            else:
-                keys = ["レースID"]
-
-            existing_keys = [k for k in keys if k in df.columns]
-
-            if existing_keys:
-                df = df.drop_duplicates(
-                    subset=existing_keys,
-                    keep="last"
+            for col in ["競馬場", "レース番号", "馬番"]:
+                df[col] = (
+                    df[col].astype(str)
+                    .str.replace(r"\.0$", "", regex=True)
+                    .str.strip()
                 )
 
+            df["レースID"] = (
+                df["競馬場"] + "_" +
+                df["競走年月日"] + "_" +
+                df["レース番号"]
+            )
+
+            if HISTORY_FILE.exists():
+                old = pd.read_csv(
+                    HISTORY_FILE,
+                    dtype=str
+                )
+                df = pd.concat(
+                    [old, df],
+                    ignore_index=True
+                )
+
+            df = df.drop_duplicates(
+                subset=["レースID", "馬番"],
+                keep="last"
+            )
+
             df.to_csv(
-                path,
+                HISTORY_FILE,
                 index=False,
                 encoding="utf-8-sig"
             )
 
-            imported.append({
-                "type": kind,
-                "rows": len(df)
-            })
+            imported_rows = len(df)
 
-    return imported
+    return imported_rows
 
-def load_history(kind):
-    path = HISTORY_DIR / f"{kind}.csv"
-
-    if not path.exists():
+def load_history():
+    if not HISTORY_FILE.exists():
         return pd.DataFrame()
 
-    return pd.read_csv(path, dtype=str)
+    return pd.read_csv(
+        HISTORY_FILE,
+        dtype=str
+    )
 
 def build_past_features(target_date):
-    horses = load_history("horses")
-    results = load_history("results")
+    df = load_history()
 
-    if horses.empty or results.empty:
+    if df.empty:
         return pd.DataFrame()
 
-    if "馬名" not in horses.columns:
+    required = {"馬名", "競走年月日", "着順"}
+
+    if not required.issubset(df.columns):
         return pd.DataFrame()
 
-    if "馬名" not in results.columns:
-        return pd.DataFrame()
+    target = normalize_date(target_date)
 
-    if "着順" not in results.columns:
-        return pd.DataFrame()
-
-    # 予想対象日より前のレースだけ使用
-    horses["競走年月日"] = (
-        horses["競走年月日"].astype(str)
+    df["日付"] = df["競走年月日"].apply(
+        normalize_date
     )
 
-    results["競走年月日"] = (
-        results["競走年月日"].astype(str)
-    )
+    # 対象レース当日と未来のデータは使わない
+    df = df[df["日付"] < target].copy()
 
-    target = str(target_date).replace("-", "")
-
-    horses = horses[
-        horses["競走年月日"] < target
-    ].copy()
-
-    results = results[
-        results["競走年月日"] < target
-    ].copy()
-
-    if horses.empty or results.empty:
-        return pd.DataFrame()
-
-    merged = horses.merge(
-        results[
-            ["レースID", "馬番", "着順"]
-        ],
-        on=["レースID", "馬番"],
-        how="inner"
-    )
-
-    merged["着順数値"] = pd.to_numeric(
-        merged["着順"],
+    df["着順数値"] = pd.to_numeric(
+        df["着順"],
         errors="coerce"
     )
 
-    merged = merged.dropna(
+    df = df.dropna(
         subset=["着順数値"]
     )
 
-    merged = merged.sort_values(
-        "競走年月日"
-    )
+    if df.empty:
+        return pd.DataFrame()
 
-    features = merged.groupby(
-        "馬名"
+    # 馬名と生年月日で識別する
+    if "生年月日" in df.columns:
+        df["馬識別キー"] = (
+            df["馬名"].fillna("").astype(str) + "_" +
+            df["生年月日"].fillna("").astype(str)
+        )
+    else:
+        df["馬識別キー"] = df["馬名"].astype(str)
+
+    df = df.sort_values("日付")
+
+    features = df.groupby(
+        "馬識別キー"
     ).agg(
+        馬名=("馬名", "last"),
         過去出走数=("着順数値", "count"),
         過去平均着順=("着順数値", "mean"),
         過去最高着順=("着順数値", "min"),
-        過去最終出走日=("競走年月日", "max")
+        過去最終出走日=("日付", "max")
     ).reset_index()
 
     return features
