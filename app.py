@@ -432,3 +432,39 @@ if not history.empty:
         "horse_history.csv",
         "text/csv"
     )
+
+st.divider()
+st.header("⑦ 過去走データの検査")
+
+target_date = st.text_input(
+    "予想対象日（YYYYMMDD）",
+    value="20261211"
+)
+
+if st.button("過去成績を集計する"):
+    features = build_past_features(target_date)
+
+    if features.empty:
+        st.warning(
+            "集計できる過去成績がありません。"
+            "着順データや日付を確認してください。"
+        )
+    else:
+        st.success(
+            f"過去成績を集計しました。対象馬数: {len(features):,}"
+        )
+
+        st.dataframe(
+            features,
+            use_container_width=True
+        )
+
+        st.download_button(
+            "過去成績CSVをダウンロード",
+            features.to_csv(
+                index=False,
+                encoding="utf-8-sig"
+            ),
+            "past_features.csv",
+            "text/csv"
+        )
