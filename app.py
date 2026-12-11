@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import zipfile
 from io import BytesIO
-
+from history import import_zip, load_history, build_past_features
 st.set_page_config(
     page_title="全国競馬・三位一体AI",
     page_icon="🏇",
@@ -387,3 +387,48 @@ st.markdown("""
 5. 3方式の統合AIを構築
 6. 券種別・競馬場別の回収率を検証
 """)
+
+st.divider()
+st.header("⑥ 過去データ蓄積・管理")
+
+history_zip = st.file_uploader(
+    "過去の公式競馬データZIPを追加",
+    type=["zip"],
+    key="history_zip"
+)
+
+if history_zip is not None:
+    if st.button("過去データを蓄積する"):
+        try:
+            count = import_zip(history_zip)
+            st.success(
+                f"過去データを蓄積しました。現在の登録行数: {count:,}"
+            )
+        except Exception as e:
+            st.error(f"取込エラー: {e}")
+
+history = load_history()
+
+st.metric(
+    "蓄積済み馬データ",
+    f"{len(history):,}行"
+)
+
+if not history.empty:
+    if "競走年月日" in history.columns:
+        st.write(
+            "収録期間:",
+            history["競走年月日"].min(),
+            "～",
+            history["競走年月日"].max()
+        )
+
+    st.download_button(
+        "蓄積データをバックアップ",
+        history.to_csv(
+            index=False,
+            encoding="utf-8-sig"
+        ),
+        "horse_history.csv",
+        "text/csv"
+    )
