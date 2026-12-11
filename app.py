@@ -1,39 +1,69 @@
 import streamlit as st
 import pandas as pd
-from engines import score_all, backtest_win
+import zipfile
+from io import BytesIO
 
 st.set_page_config(page_title="全国競馬・三位一体AI", page_icon="🏇", layout="wide")
 st.title("🏇 全国競馬・三位一体AI")
-st.caption("オオタケ式・にくじゃが式・Yoshi式の公開情報ベース仮説モデル。現在は検証用プロトタイプです。")
+st.caption("全国地方競馬データの取込・検証画面")
 
-st.warning("現段階では3方式の本来の非公開計算式を再現したものではありません。実測データで検証・改善するための土台です。")
-st.subheader("レースデータCSVを読み込む")
-st.write("CSVには最低限、馬名・単勝オッズ・着順の列が必要です。各方式の特徴量列は任意です。")
-uploaded = st.file_uploader("CSVファイル", type=["csv"])
+st.info("現在は公式ZIP内CSVの読込・項目確認段階です。予想スコアや回収率は、データの結合と発走前情報の切り分けを確認してから計算します。")
 
-if uploaded:
-    df = pd.read_csv(uploaded)
-    st.write("読み込んだデータ", df.head(20))
-    scored = score_all(df)
-    st.subheader("3方式の評価と統合スコア")
-    st.dataframe(scored, use_container_width=True)
-    if "着順" in scored.columns and "単勝オッズ" in scored.columns:
-        st.subheader("単勝の簡易検証")
-        result = backtest_win(scored)
-        st.metric("対象レース数", result["races"])
-        st.metric("仮想回収率", f'{result["roi"]:.1f}%')
-        st.metric("仮想収支", f'{result["profit"]:+,.0f}')
-        st.caption("簡易検証値です。公式払戻データと購入条件を整備するまでは実際の回収率として扱わないでください。")
-    st.download_button("評価結果CSVをダウンロード", scored.to_csv(index=False).encode("utf-8-sig"), "scores.csv", "text/csv")
-else:
-    st.info("まずはCSVをアップロードしてください。データ仕様と公式結果データの整備は次の工程で行います。")
+uploaded = st.file_uploader("地方競馬公式のレース情報ZIP、またはCSVを選択", type=["zip", "csv"])
+
+def read_csv_bytes(raw):
+    last_error = None
+    for enc in ("cp932", "utf-8-sig", "utf-8"):
+        try:
+            return pd.read_csv(BytesIO(raw), encoding=enc, low_memory=False)
+        except Exception as e:
+            last_error = e
+    raise last_error
+
+if uploaded is not None:
+    files = {}
+    if uploaded.name.lower().endswith(".zip"):
+        try:
+            with zipfile.ZipFile(uploaded) as zf:
+                for name in zf.namelist():
+                    if name.lower().endswith(".csv"):
+                        files[name.split("/")[-1]] = read_csv_bytes(zf.read(name))
+        except Exception as e:
+            st.error(f"ZIPを読み込めませんでした: {e}")
+    else:
+        try:
+            files[uploaded.name] = read_csv_bytes(uploaded.getvalue())
+        except Exception as e:
+            st.error(f"CSVを読み込めませんでした: {e}")
+
+    if files:
+        st.success(f"{len(files)}個のCSVを読み込みました")
+        for name, df in files.items():
+            with st.expander(f"{name} — {len(df):,}行 / {len(df.columns)}列", expanded=True):
+                st.write("列名")
+                st.code(" / ".join(map(str, df.columns)))
+                st.dataframe(df.head(8), use_container_width=True)
+        all_columns = set()
+        for df in files.values():
+            all_columns.update(map(str, df.columns))
+        st.subheader("公式データ項目の確認")
+        checks = {
+            "出馬表": ["競馬場", "競走年月日", "レース番号", "馬番", "馬名", "騎手名", "着順"],
+            "レース一覧": ["競馬場", "競走年月日", "レース番号", "距離", "馬場"],
+            "払戻金": ["競馬場", "競走年月日", "レース番号", "単勝払戻金（円）"],
+        }
+        for label, cols in checks.items():
+            found = [c for c in cols if c in all_columns]
+            st.write(f"**{label}**: {len(found)}/{len(cols)}項目確認")
+        st.caption("項目名が確認できたら、次にレースIDの生成・出馬表と払戻の結合・ばんえい分離を実装します。")
 
 st.divider()
-st.subheader("開発ロードマップ")
+st.subheader("開発順序")
 st.markdown("""
-1. 全国の地方競馬データを取り込む
-2. 3方式を別々に再現・検証する
-3. ばんえい専用モデルを追加する
-4. 券種別・競馬場別にウォークフォワード検証する
-5. 検証結果に基づいて統合AIを調整する
+1. 公式ZIPのCSV構造を確認
+2. レースIDを作り、出馬表・レース一覧・払戻を結合
+3. 予想時点で利用可能な情報だけを抽出
+4. オオタケ式・にくじゃが式・Yoshi式を個別検証
+5. 全券種の回収率を検証し、統合AIを構築
+6. ばんえい専用モデルを追加
 """)
